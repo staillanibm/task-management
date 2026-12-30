@@ -1,0 +1,11 @@
+# What the application asks for, with SELFSERVICE=true
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ${TASKS_NAMESPACE}
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: task-management
+resources:
+  - database.yaml
+  - oidc-client.yaml
+  - app-secret.yaml

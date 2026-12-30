@@ -1,223 +1,75 @@
-# Makefile for Task Management API
+# task-management: make image, make import or make push, make deploy, then make postcheck. Values come from project.env.
+# On a workstation: make up. On OpenShift, with its own registry: openshift/
 
-# Variables
-IMAGE_NAME := task-management
-IMAGE_TAG := 1.0.1
-NAMESPACE := tasks
-REGISTRY_HOST := $(shell oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}' 2>/dev/null)
-INTERNAL_REGISTRY := image-registry.openshift-image-registry.svc:5000
-EXTERNAL_IMAGE := $(REGISTRY_HOST)/$(NAMESPACE)/$(IMAGE_NAME):$(IMAGE_TAG)
-INTERNAL_IMAGE := $(INTERNAL_REGISTRY)/$(NAMESPACE)/$(IMAGE_NAME):$(IMAGE_TAG)
-
-# Colors
-GREEN := \033[0;32m
-YELLOW := \033[1;33m
-RED := \033[0;31m
-NC := \033[0m
-
-.PHONY: help
-help: ## Show this help message
-	@echo "$(GREEN)Task Management API - Makefile$(NC)"
-	@echo ""
-	@echo "Available commands:"
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  $(YELLOW)%-20s$(NC) %s\n", $$1, $$2}'
-
-.PHONY: check
-check: ## Check prerequisites
-	@echo "$(YELLOW)Checking prerequisites...$(NC)"
-	@command -v podman >/dev/null 2>&1 || { echo "$(RED)✗ podman not installed$(NC)"; exit 1; }
-	@command -v oc >/dev/null 2>&1 || { echo "$(RED)✗ oc not installed$(NC)"; exit 1; }
-	@oc whoami >/dev/null 2>&1 || { echo "$(RED)✗ Not logged in to OpenShift$(NC)"; exit 1; }
-	@echo "$(GREEN)✓ All prerequisites satisfied$(NC)"
-
-.PHONY: expose-registry
-expose-registry: check ## Expose OpenShift registry
-	@echo "$(YELLOW)Exposing registry...$(NC)"
-	@oc patch configs.imageregistry.operator.openshift.io/cluster --type merge --patch '{"spec":{"managementState":"Managed"}}' 2>/dev/null || true
-	@oc patch configs.imageregistry.operator.openshift.io/cluster --type merge --patch '{"spec":{"storage":{"emptyDir":{}}}}' 2>/dev/null || true
-	@oc patch configs.imageregistry.operator.openshift.io/cluster --type merge --patch '{"spec":{"defaultRoute":true}}' 2>/dev/null || true
-	@echo "$(GREEN)✓ Registry exposed$(NC)"
-	@sleep 5
-	@echo "Registry URL: $(REGISTRY_HOST)"
-
-.PHONY: login-registry
-login-registry: check ## Login to OpenShift registry
-	@echo "$(YELLOW)Logging in to registry...$(NC)"
-	@oc whoami -t | podman login -u kubeadmin --password-stdin $(REGISTRY_HOST) 2>&1 | grep -v "WARNING" || true
-	@echo "$(GREEN)✓ Logged in to registry$(NC)"
-
-.PHONY: build
-build: ## Build podman image
-	@echo "$(YELLOW)Building image...$(NC)"
-	podman build -t $(IMAGE_NAME):$(IMAGE_TAG) --platform=linux/amd64 .
-	@echo "$(GREEN)✓ Image built: $(IMAGE_NAME):$(IMAGE_TAG)$(NC)"
-
-.PHONY: tag
-tag: build ## Tag image for OpenShift
-	@echo "$(YELLOW)Tagging image...$(NC)"
-	podman tag $(IMAGE_NAME):$(IMAGE_TAG) $(EXTERNAL_IMAGE)
-	@echo "$(GREEN)✓ Image tagged: $(EXTERNAL_IMAGE)$(NC)"
-
-.PHONY: push
-push: login-registry tag ## Push image to OpenShift registry
-	@echo "$(YELLOW)Pushing image to OpenShift...$(NC)"
-	podman push $(EXTERNAL_IMAGE)
-	@echo "$(GREEN)✓ Image pushed$(NC)"
-
-.PHONY: create-namespace
-create-namespace: check ## Create namespace
-	@echo "$(YELLOW)Creating namespace...$(NC)"
-	@oc create namespace $(NAMESPACE) 2>/dev/null || echo "Namespace already exists"
-	@echo "$(GREEN)✓ Namespace ready$(NC)"
-
-.PHONY: deploy
-deploy: create-namespace ## Deploy to OpenShift
-	@echo "$(YELLOW)Deploying to OpenShift...$(NC)"
-	oc apply -f k8s/namespace.yaml
-	oc apply -f k8s/configmap.yaml
-	oc apply -f k8s/secret.yaml
-	oc apply -f k8s/deployment.yaml
-	oc apply -f k8s/service.yaml
-	oc apply -f k8s/route.yaml
-	@echo "$(GREEN)✓ Deployment complete$(NC)"
-
-.PHONY: deploy-all
-deploy-all: push deploy ## Build, push and deploy (all-in-one)
-	@echo "$(GREEN)✓ Build, push and deployment complete!$(NC)"
-
-.PHONY: status
-status: ## Show deployment status
-	@echo "$(YELLOW)Deployment status:$(NC)"
-	@echo ""
-	@echo "Pods:"
-	@oc get pods -n $(NAMESPACE) -l app=task-api 2>/dev/null || echo "No pods found"
-	@echo ""
-	@echo "Services:"
-	@oc get svc -n $(NAMESPACE) 2>/dev/null || echo "No services found"
-	@echo ""
-	@echo "Routes:"
-	@oc get route -n $(NAMESPACE) 2>/dev/null || echo "No routes found"
-
-.PHONY: logs
-logs: ## Show application logs
-	oc logs -f -l app=task-api -n $(NAMESPACE)
-
-.PHONY: url
-url: ## Show API URL
-	@echo "API URL:"
-	@oc get route task-api -n $(NAMESPACE) -o jsonpath='https://{.spec.host}' 2>/dev/null && echo "" || echo "Route not found"
-
-.PHONY: test
-test: ## Test the API
-	@echo "$(YELLOW)Testing API...$(NC)"
-	@ROUTE=$$(oc get route task-management -n $(NAMESPACE) -o jsonpath='{.spec.host}' 2>/dev/null); \
-	if [ -n "$$ROUTE" ]; then \
-		echo "Testing: https://$$ROUTE/"; \
-		curl -k -s https://$$ROUTE/ | python3 -m json.tool || echo "API not accessible"; \
-	else \
-		echo "$(RED)Route not found$(NC)"; \
-	fi
-
-.PHONY: test-all
-test-all: ## Run all tests
-	@ROUTE=$$(oc get route task-management -n $(NAMESPACE) -o jsonpath='{.spec.host}' 2>/dev/null); \
-	if [ -n "$$ROUTE" ]; then \
-		echo "$(YELLOW)Testing API at: https://$$ROUTE$(NC)"; \
-		cd tests && BASE_URL="https://$$ROUTE" ./test_api.sh; \
-	else \
-		echo "$(RED)Route not found. Using default BASE_URL$(NC)"; \
-		cd tests && ./test_api.sh; \
-	fi
-
-.PHONY: apic-test-all
-apic-test-all: ## Run all tests via API Gateway (requires APIC_CLIENT_ID, APIC_CLIENT_SECRET, BASE_URL)
-	@if [ -z "$$APIC_CLIENT_ID" ] || [ -z "$$APIC_CLIENT_SECRET" ]; then \
-		echo "$(RED)Error: APIC_CLIENT_ID and APIC_CLIENT_SECRET must be set$(NC)"; \
-		exit 1; \
-	fi
-	@cd tests && ./test_api_ngw.sh
-
-.PHONY: clean
-clean: ## Delete OpenShift resources
-	@echo "$(YELLOW)Deleting resources...$(NC)"
-	@read -p "Are you sure you want to delete all resources? [y/N] " -n 1 -r; \
-	echo; \
-	if [[ $$REPLY =~ ^[Yy]$$ ]]; then \
-		oc delete -f k8s/ 2>/dev/null || true; \
-		echo "$(GREEN)✓ Resources deleted$(NC)"; \
-	else \
-		echo "Cancelled"; \
-	fi
-
-.PHONY: clean-namespace
-clean-namespace: ## Delete complete namespace
-	@echo "$(YELLOW)Deleting namespace...$(NC)"
-	@read -p "Are you sure you want to delete namespace $(NAMESPACE)? [y/N] " -n 1 -r; \
-	echo; \
-	if [[ $$REPLY =~ ^[Yy]$$ ]]; then \
-		oc delete namespace $(NAMESPACE) 2>/dev/null || true; \
-		echo "$(GREEN)✓ Namespace deleted$(NC)"; \
-	else \
-		echo "Cancelled"; \
-	fi
-
-.PHONY: clean-images
-clean-images: ## Delete local podman images
-	@echo "$(YELLOW)Deleting local images...$(NC)"
-	podman rmi $(IMAGE_NAME):$(IMAGE_TAG) 2>/dev/null || true
-	podman rmi $(EXTERNAL_IMAGE) 2>/dev/null || true
-	@echo "$(GREEN)✓ Images deleted$(NC)"
-
-.PHONY: restart
-restart: ## Restart deployment
-	@echo "$(YELLOW)Restarting deployment...$(NC)"
-	oc rollout restart deployment/task-api -n $(NAMESPACE)
-	@echo "$(GREEN)✓ Deployment restarted$(NC)"
-
-.PHONY: scale
-scale: ## Scale deployment (usage: make scale REPLICAS=3)
-	@echo "$(YELLOW)Scaling deployment...$(NC)"
-	oc scale deployment/task-api --replicas=$(REPLICAS) -n $(NAMESPACE)
-	@echo "$(GREEN)✓ Deployment scaled to $(REPLICAS) replicas$(NC)"
-
-.PHONY: port-forward
-port-forward: ## Port-forward to localhost (8000:8000)
-	@echo "$(YELLOW)Port-forwarding to localhost:8000...$(NC)"
-	@echo "API accessible at: http://localhost:8000"
-	oc port-forward svc/task-api 8000:8000 -n $(NAMESPACE)
-
-.PHONY: shell
-shell: ## Open a shell in a pod
-	@POD=$$(oc get pods -n $(NAMESPACE) -l app=task-api -o jsonpath='{.items[0].metadata.name}' 2>/dev/null); \
-	if [ -n "$$POD" ]; then \
-		oc exec -it $$POD -n $(NAMESPACE) -- /bin/bash; \
-	else \
-		echo "$(RED)No pod found$(NC)"; \
-	fi
-
-.PHONY: podman-up
-podman-up: ## Start local podman Compose environment
-	podman-compose up -d
-	@echo "$(GREEN)✓ podman Compose started$(NC)"
-	@echo "API available at: http://localhost:8000"
-
-.PHONY: podman-down
-podman-down: ## Stop podman Compose environment
-	podman-compose down
-	@echo "$(GREEN)✓ podman Compose stopped$(NC)"
-
-.PHONY: podman-logs
-podman-logs: ## Show podman Compose logs
-	podman-compose logs -f
-
-# Aliases
-.PHONY: all
-all: deploy-all ## Alias for deploy-all
-
-.PHONY: up
-up: podman-up ## Alias for podman-up
-
-.PHONY: down
-down: podman-down ## Alias for podman-down
-
+SHELL       := /bin/bash
+.SHELLFLAGS := -eo pipefail -c
+.ONESHELL:
+.SILENT:
 .DEFAULT_GOAL := help
+
+# Every value of project.env is a make variable, also exported to the commands
+-include project.env
+export
+
+VARS := TASKS_NAMESPACE TASKS_IMAGE TASKS_REPLICAS ADMIN_ROLE SELFSERVICE BASIC_AUTH_USERNAME \
+	$(if $(TASKS_HOSTNAME),GATEWAY_NAME GATEWAY_NAMESPACE) \
+	$(if $(filter true,$(SELFSERVICE)),JWT_ISSUER JWT_AUDIENCE JWT_JWK_URL OIDC_REDIRECT_URIS,POSTGRES_HOST POSTGRES_PORT POSTGRES_DB POSTGRES_USER)
+ifeq ($(SELFSERVICE),true)
+JWT_SCOPE_PREFIX := $(TASKS_NAMESPACE).
+endif
+RENDER       := kubectl kustomize k8s | flux envsubst --strict
+RENDER_ROUTE := flux envsubst --strict < k8s/httproute.yaml
+RENDER_NEEDS := kubectl kustomize k8s/selfservice | flux envsubst --strict
+APPLY        := kubectl apply --server-side --force-conflicts
+
+help: ## Show this help
+	grep -E '^[a-z-]+:.*## ' Makefile | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
+
+# Fails before anything is changed if a value is missing
+env:
+	test -f project.env || { echo "project.env is missing: cp project.env.example project.env"; exit 1; }
+	for v in $(VARS); do [ -n "$${!v}" ] || { echo "$$v is not set in project.env"; exit 1; }; done
+
+image: env ## Build the image
+	docker build --provenance=false --build-arg VERSION="$${TASKS_IMAGE##*:}" -t "$$TASKS_IMAGE" .
+
+import: env ## Copy the image to k3s on this machine, without a registry (sudo)
+	docker save "$$TASKS_IMAGE" | sudo k3s ctr images import -
+	echo "Waiting until the node reports the image, for make precheck"
+	for _ in {1..60}; do
+		if kubectl get nodes -o json | jq -e 'any(.items[].status.images[]?.names[]?; . == ("", "docker.io/", "docker.io/library/") + env.TASKS_IMAGE)' >/dev/null; then exit 0; fi
+		sleep 5
+	done
+	echo "The node does not report it: is kubectl on this machine's cluster?"
+	exit 1
+
+push: env ## Push the image to its registry
+	docker push "$$TASKS_IMAGE"
+
+precheck: env ## Check that everything is ready for make deploy
+	./precheck.sh
+
+deploy: precheck ## Deploy the API, with its database if SELFSERVICE=true
+	./deploy.sh
+
+postcheck: env ## Check the API: creates tasks, then deletes them
+	./postcheck.sh
+
+build: env ## Print the manifests rendered with this cluster's values, without the secrets
+	export CONFIG_HASH=none
+	$(RENDER)
+	[ -z "$$TASKS_HOSTNAME" ] || { echo ---; $(RENDER_ROUTE); }
+	[ "$$SELFSERVICE" != true ] || { echo ---; $(RENDER_NEEDS); }
+
+destroy: env ## Delete the API, keep its data and its namespace (CONFIRM=yes)
+	[ "$(CONFIRM)" = yes ] || { echo "Deletes the API, not its data: make destroy CONFIRM=yes"; exit 1; }
+	$(MAKE) --no-print-directory -s build | kubectl delete --ignore-not-found -f -
+	[ "$$SELFSERVICE" = true ] || kubectl -n $$TASKS_NAMESPACE delete secret tasks-db tasks-app --ignore-not-found
+
+up: ## Run the API and PostgreSQL on this machine, with docker compose and .env
+	docker compose up -d --build
+
+down: ## Stop them
+	docker compose down
+
+.PHONY: help env image import push precheck deploy postcheck build destroy up down

@@ -14,6 +14,11 @@ class Settings(BaseSettings):
     # Or use a full DATABASE_URL (takes precedence if provided)
     database_url: Optional[str] = None
 
+    # Or a directory with one file per value: host, port, database, username, password and, to check the
+    # server, ca.crt. This is a mounted Kubernetes Secret, whose password can change at any time.
+    # Takes precedence over the rest.
+    database_dir: Optional[str] = None
+
     # Application settings
     app_name: str = "Task Management API"
     app_version: str = "1.0.0"
@@ -23,12 +28,17 @@ class Settings(BaseSettings):
     jwt_issuer: Optional[str] = None
     jwt_audience: Optional[str] = None
     jwt_jwk_url: Optional[str] = None
+    # The CA of the JWKS endpoint, for a private authority. Ignored if the file does not exist
+    jwt_ca_file: Optional[str] = None
+    # What the scopes start with in the tokens, when the IdP shares them between several applications
+    jwt_scope_prefix: str = ""
     jwt_algorithms: str = "RS256"
     jwt_leeway_seconds: int = 0
 
-    # Realm role (claim `realm_access.roles`) required, in a token, for admin-only calls (DELETE).
+    # Role required, in a token, for admin-only calls (DELETE): a role of the realm (claim `realm_access.roles`) or of
+    # the client of this API (claim `resource_access.<JWT_AUDIENCE>.roles`).
     # Basic auth is always admin.
-    admin_role: str = "sttlab-admin"
+    admin_role: str = "tasks-admin"
 
     # Optional HTTP Basic auth credentials, provided via external configuration
     # (e.g. a Kubernetes Secret). Valid credentials grant the admin role, i.e.

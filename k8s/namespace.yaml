@@ -1,5 +1,7 @@
+# Without a self-service. The label opens a PostgreSQL that only accepts the namespaces that have it
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: tasks
-
+  name: ${TASKS_NAMESPACE}
+  labels:
+    postgres-client: "true"

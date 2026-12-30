@@ -1,0 +1,14 @@
+# Applied when TASKS_HOSTNAME is set
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: task-management
+  namespace: ${TASKS_NAMESPACE}
+  labels: { app.kubernetes.io/part-of: task-management }
+spec:
+  parentRefs:
+    - { name: "${GATEWAY_NAME}", namespace: "${GATEWAY_NAMESPACE}" }
+  hostnames: ["${TASKS_HOSTNAME}"]
+  rules:
+    - backendRefs:
+        - { name: task-management, port: 8000 }

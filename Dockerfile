@@ -24,6 +24,13 @@ RUN pip install --no-cache-dir --upgrade pip && \
 # Copy application code
 COPY ./app ./app
 
+# The version in the image makes each one unique
+ARG VERSION=dev
+LABEL org.opencontainers.image.version=$VERSION
+
+# Not root. OpenShift replaces this user with its own
+USER 10001
+
 # Expose port
 EXPOSE 8000
 

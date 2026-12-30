@@ -2,6 +2,7 @@ from fastapi import FastAPI, Depends, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.encoders import jsonable_encoder
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 from typing import Optional
 from uuid import UUID, uuid4
@@ -19,8 +20,10 @@ from app.auth import require_scope, SCOPE_READ, SCOPE_WRITE
 
 settings = get_settings()
 
-# Create tables
-Base.metadata.create_all(bind=engine)
+# Create tables. The lock is for several replicas that start together
+with engine.begin() as connection:
+    connection.execute(text("SELECT pg_advisory_xact_lock(7316)"))
+    Base.metadata.create_all(bind=connection)
 
 app = FastAPI(
     title=settings.app_name,
@@ -135,6 +138,18 @@ def _serialize_task(task: Task) -> dict:
 @app.get("/", include_in_schema=False)
 def read_root():
     return {"message": "Task Management API", "version": settings.app_version}
+
+
+@app.get("/health/live", include_in_schema=False)
+def read_liveness():
+    return {"status": "ok"}
+
+
+@app.get("/health/ready", include_in_schema=False)
+def read_readiness(db: Session = Depends(get_db)):
+    """Fails without the database"""
+    db.execute(text("SELECT 1"))
+    return {"status": "ok"}
 
 
 @app.get(

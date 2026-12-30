@@ -1,0 +1,6 @@
+# Gives the Secret tasks-db: host, port, database, username, password, ca.crt. The user changes every day
+apiVersion: selfservice.platform/v1alpha1
+kind: Database
+metadata:
+  name: tasks
+spec: {}

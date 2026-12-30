@@ -1,0 +1,13 @@
+# Gives the Secret tasks-oidc: issuer, client-id, client-secret, ca.crt. In the tokens, the scopes start with the project:
+# task-management.tasks:read
+apiVersion: selfservice.platform/v1alpha1
+kind: OidcClient
+metadata:
+  name: tasks
+spec:
+  scopes: ["tasks:read", "tasks:write"]
+  roles: ["${ADMIN_ROLE}"]
+  # A program gets a token with the client id and the client secret
+  serviceAccount: true
+  # A person gets one by logging in
+  redirectUris: ${OIDC_REDIRECT_URIS}

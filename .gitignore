@@ -59,3 +59,4 @@ postgres_data/
 .bob
 
 secret.yaml
+project.env

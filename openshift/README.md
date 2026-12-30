@@ -1,6 +1,7 @@
 # Kubernetes/OpenShift Deployment
 
-Simplified Kubernetes descriptors to deploy the Task Management API on OpenShift.
+Simplified Kubernetes descriptors to deploy the Task Management API on OpenShift. The commands run in this directory; `make help` lists
+shortcuts for them.
 
 ## Files
 

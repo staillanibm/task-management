@@ -1,0 +1,6 @@
+# Created by make deploy if the project does not exist, then never changed: its members are up to an administrator
+apiVersion: selfservice.platform/v1alpha1
+kind: Project
+metadata:
+  name: ${TASKS_NAMESPACE}
+spec: {}

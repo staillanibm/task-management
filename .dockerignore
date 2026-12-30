@@ -20,3 +20,9 @@ README.md
 .DS_Store
 *.md
 db/
+k8s/
+openshift/
+tests/
+project.env
+*.sh
+Makefile

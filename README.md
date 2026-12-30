@@ -24,6 +24,9 @@ TaskManagement/
 │   └── config.py         # Configuration management
 ├── db/
 │   └── init.sql          # Database initialization script
+├── k8s/                  # Kubernetes manifests, with and without a self-service
+├── openshift/            # Manifests and Makefile for OpenShift, with its own registry
+├── Makefile              # make help
 ├── Dockerfile            # Container definition for the API
 ├── docker-compose.yml    # Full stack orchestration
 ├── requirements.txt      # Python dependencies
@@ -129,13 +132,51 @@ To remove volumes as well:
 docker-compose down -v
 ```
 
+## Deploy on Kubernetes
+
+The same commands work with and without the self-service of a platform:
+
+```bash
+cp project.env.example project.env && chmod 600 project.env      # then set the values
+make image          # then make import for k3s on this machine, or make push for a registry
+make deploy         # runs make precheck first
+make postcheck      # creates a task, then deletes it
+```
+
+Git ignores `project.env`. Workstation: `kubectl`, `flux`, `jq`, `curl`, `make`, and `docker` to build the image.
+
+| | `SELFSERVICE=false` | `SELFSERVICE=true` |
+|---|---|---|
+| Namespace | Created by `make deploy` | The `Project` `TASKS_NAMESPACE`. `make deploy` creates it if you have the right to, otherwise an administrator does |
+| Database | The PostgreSQL of `POSTGRES_*`, which already has this database and this user | Requested with a `Database`. Its user changes every day: the API follows without a restart |
+| Administrator of the API | `BASIC_AUTH_*`, in a Secret | The password is generated in Vault, at `<TASKS_NAMESPACE>/app`, with the service account that the self-service gives to the project |
+| Tokens | Those of `JWT_*`, if set | Those of `JWT_*`, with the scopes `<project>.tasks:read` and `<project>.tasks:write` of the requested `OidcClient` |
+| Address | `TASKS_HOSTNAME`, on a Gateway | The same, but only `<project>.<domain of the projects>` is accepted |
+
+The needs of the cluster are a Gateway if `TASKS_HOSTNAME` is set and, with `SELFSERVICE=true`, a platform that has the types `Project`,
+`Database` and `OidcClient` of `selfservice.platform`.
+
+With `SELFSERVICE=true`, a program calls the API with the client id and the client secret of the Secret `tasks-oidc`: it asks for a token
+with `grant_type=client_credentials` and `scope=<project>.tasks:read`. A person logs in through
+the same client, at an address of `OIDC_REDIRECT_URIS`. To delete tasks with a token, a person needs the role `ADMIN_ROLE`: the client has
+it, and an administrator gives it in Keycloak (Users > Role mapping > Client roles).
+
+`make destroy CONFIRM=yes` deletes the API. The data, the namespace and the project stay.
+
+On OpenShift, with its internal registry and a Route: `make -C openshift help`.
+
 ## Configuration
 
 Environment variables can be configured in `.env` file:
 
-- `DATABASE_URL` - PostgreSQL connection string
+- `DATABASE_URL` - PostgreSQL connection string. Or `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER` and `POSTGRES_PASSWORD`
+- `JWT_SCOPE_PREFIX` - What the scopes start with in the tokens, when several applications share the identity provider
+- `DATABASE_DIR` - Takes precedence: a directory with the files `host`, `port`, `database`, `username`, `password`, and `ca.crt` to check the
+  server. They are read again for each new connection
 - `APP_NAME` - Application name
 - `APP_VERSION` - Application version
+
+`GET /health/live` answers when the application runs, `GET /health/ready` when it also reaches the database.
 
 ### Authentication
 
@@ -153,6 +194,7 @@ JWKS endpoint are configured per environment, not managed by this API):
 - `JWT_ISSUER` - expected `iss` claim
 - `JWT_AUDIENCE` - expected `aud` claim
 - `JWT_JWK_URL` - JWKS endpoint used to fetch/verify signing keys
+- `JWT_CA_FILE` - CA of the JWKS endpoint, for a private authority
 - `JWT_ALGORITHMS` - comma-separated allowed signing algorithms (default: `RS256`)
 - `JWT_LEEWAY_SECONDS` - clock skew leeway in seconds (default: `0`)
 

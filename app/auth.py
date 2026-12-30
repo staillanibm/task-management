@@ -12,6 +12,8 @@ list):
 - `tasks:read`  grants read-only calls (GET).
 - `tasks:write` grants write calls (POST/PUT/DELETE).
 
+With JWT_SCOPE_PREFIX, their names in the token start with this prefix.
+
 A client needs both scopes to have full access - neither implies the other.
 
 As an alternative to a JWT, a request can authenticate with HTTP Basic auth,
@@ -25,6 +27,9 @@ from __future__ import annotations
 
 import base64
 import secrets
+import ssl
+from functools import lru_cache
+from pathlib import Path
 from typing import Optional
 
 import jwt
@@ -36,8 +41,6 @@ from app.config import get_settings
 SCOPE_READ = "tasks:read"
 SCOPE_WRITE = "tasks:write"
 
-_jwk_client: Optional[PyJWKClient] = None
-
 
 def _unauthorized(message: str, scheme: str = "Bearer") -> HTTPException:
     return HTTPException(
@@ -47,27 +50,35 @@ def _unauthorized(message: str, scheme: str = "Bearer") -> HTTPException:
     )
 
 
-def _get_jwk_client(jwk_url: str) -> PyJWKClient:
+@lru_cache()
+def _get_jwk_client() -> PyJWKClient:
     """Cache the PyJWKClient (and its key cache) across requests."""
-    global _jwk_client
-    if _jwk_client is None or _jwk_client.uri != jwk_url:
-        _jwk_client = PyJWKClient(jwk_url)
-    return _jwk_client
+    settings = get_settings()
+    ca = settings.jwt_ca_file
+    context = ssl.create_default_context(cafile=ca if ca and Path(ca).exists() else None)
+    return PyJWKClient(settings.jwt_jwk_url, ssl_context=context)
 
 
 def _extract_scopes_from_token(payload: dict) -> set[str]:
     raw = payload.get("scope", payload.get("scp"))
     if isinstance(raw, str):
-        return set(raw.split())
-    if isinstance(raw, (list, tuple)):
-        return {str(item) for item in raw}
-    return set()
+        raw = raw.split()
+    if not isinstance(raw, (list, tuple)):
+        return set()
+    prefix = get_settings().jwt_scope_prefix
+    return {str(item)[len(prefix):] for item in raw if str(item).startswith(prefix)}
 
 
 def _extract_roles_from_token(payload: dict) -> set[str]:
-    realm_access = payload.get("realm_access")
-    roles = realm_access.get("roles") if isinstance(realm_access, dict) else None
-    return {str(role) for role in roles} if isinstance(roles, (list, tuple)) else set()
+    """The roles of the realm, and those of the client of this API"""
+    clients = payload.get("resource_access")
+    accesses = [payload.get("realm_access"), clients.get(get_settings().jwt_audience) if isinstance(clients, dict) else None]
+    found: set[str] = set()
+    for access in accesses:
+        roles = access.get("roles") if isinstance(access, dict) else None
+        if isinstance(roles, (list, tuple)):
+            found.update(str(role) for role in roles)
+    return found
 
 
 def _decode_token(token: str) -> dict:
@@ -85,7 +96,7 @@ def _decode_token(token: str) -> dict:
         )
 
     try:
-        signing_key = _get_jwk_client(settings.jwt_jwk_url).get_signing_key_from_jwt(token)
+        signing_key = _get_jwk_client().get_signing_key_from_jwt(token)
         return jwt.decode(
             token,
             signing_key.key,
@@ -120,7 +131,7 @@ def _check_basic_auth(encoded_credentials: str) -> set[str]:
 
 def _resolve_auth(request: Request) -> tuple[set[str], Optional[str], set[str]]:
     """Return the granted scopes, the caller's email (None for Basic auth or a token without `email`)
-    and the realm roles of the caller (Basic auth carries the admin role)."""
+    and the roles of the caller (Basic auth carries the admin role)."""
     auth_header = request.headers.get("authorization", "")
     scheme, _, credentials = auth_header.partition(" ")
     scheme = scheme.lower()
@@ -140,7 +151,7 @@ def require_scope(required_scope: str, admin_only: bool = False):
 
     Accepts either `Authorization: Basic <credentials>` (admin role, both
     scopes) or `Authorization: Bearer <jwt>` (scopes read from the token).
-    With `admin_only`, the caller must also hold the admin realm role (ADMIN_ROLE setting; Basic auth always does).
+    With `admin_only`, the caller must also hold the admin role (ADMIN_ROLE setting; Basic auth always does).
     The dependency returns the `email` claim of the token (None with Basic auth).
     """
 
