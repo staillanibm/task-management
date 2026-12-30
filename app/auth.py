@@ -21,6 +21,9 @@ using credentials configured externally via the BASIC_AUTH_USERNAME and
 BASIC_AUTH_PASSWORD environment variables (typically injected from a
 Kubernetes Secret). Valid Basic auth credentials grant the admin role, i.e.
 both scopes (full access).
+
+The scopes say what a client can do, the caller says on which tasks: an administrator reaches
+all of them, anyone else only the ones they created.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ from __future__ import annotations
 import base64
 import secrets
 import ssl
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Optional
@@ -40,6 +44,9 @@ from app.config import get_settings
 
 SCOPE_READ = "tasks:read"
 SCOPE_WRITE = "tasks:write"
+
+# Enough for any real chain of calls
+MAX_AGENTS = 10
 
 
 def _unauthorized(message: str, scheme: str = "Bearer") -> HTTPException:
@@ -129,34 +136,67 @@ def _check_basic_auth(encoded_credentials: str) -> set[str]:
     return {SCOPE_READ, SCOPE_WRITE}
 
 
-def _resolve_auth(request: Request) -> tuple[set[str], Optional[str], set[str]]:
-    """Return the granted scopes, the caller's email (None for Basic auth or a token without `email`)
-    and the roles of the caller (Basic auth carries the admin role)."""
+@dataclass(frozen=True)
+class Caller:
+    """Who calls the API. Everything comes from the credentials, nothing from the request."""
+
+    is_admin: bool
+    # The stable identifier of the person (`sub`). None with Basic auth
+    subject: Optional[str] = None
+    # What people read: the email, otherwise the user name
+    name: Optional[str] = None
+    # The applications between the person and this API, the closest to the person first. Empty with Basic auth
+    agents: tuple[str, ...] = ()
+
+
+def _extract_agents_from_token(payload: dict) -> tuple[str, ...]:
+    """The chain of calls: the actors of the `act` claim (RFC 8693, the latest one outside, the earlier ones
+    nested inside), then the client the token was issued to. Without `act`, only this client is known."""
+    client = payload.get("azp") or payload.get("client_id")
+    chain = [client] if isinstance(client, str) else []
+    actor = payload.get("act")
+    while isinstance(actor, dict) and len(chain) < MAX_AGENTS:
+        name = actor.get("client_id") or actor.get("azp") or actor.get("sub")
+        if isinstance(name, str) and name not in chain[-1:]:
+            chain.append(name)
+        actor = actor.get("act")
+    return tuple(reversed(chain))
+
+
+def _resolve_auth(request: Request) -> tuple[set[str], Caller]:
+    """Return the granted scopes and the caller. Basic auth is the administrator."""
     auth_header = request.headers.get("authorization", "")
     scheme, _, credentials = auth_header.partition(" ")
     scheme = scheme.lower()
 
     if scheme == "basic" and credentials:
-        return _check_basic_auth(credentials), None, {get_settings().admin_role}
+        return _check_basic_auth(credentials), Caller(is_admin=True)
 
     if scheme == "bearer" and credentials:
         payload = _decode_token(credentials)
-        return _extract_scopes_from_token(payload), payload.get("email"), _extract_roles_from_token(payload)
+        subject = payload.get("sub")
+        if not subject:
+            raise _unauthorized("Invalid token: it does not say who the caller is (sub)")
+        return _extract_scopes_from_token(payload), Caller(
+            is_admin=get_settings().admin_role in _extract_roles_from_token(payload),
+            subject=subject,
+            name=payload.get("email") or payload.get("preferred_username") or subject,
+            agents=_extract_agents_from_token(payload),
+        )
 
     raise _unauthorized("Missing bearer token or Basic auth credentials")
 
 
-def require_scope(required_scope: str, admin_only: bool = False):
+def require_scope(required_scope: str):
     """FastAPI dependency factory enforcing a minimum scope.
 
     Accepts either `Authorization: Basic <credentials>` (admin role, both
     scopes) or `Authorization: Bearer <jwt>` (scopes read from the token).
-    With `admin_only`, the caller must also hold the admin role (ADMIN_ROLE setting; Basic auth always does).
-    The dependency returns the `email` claim of the token (None with Basic auth).
+    The dependency returns the Caller: the routes limit what it reaches.
     """
 
-    def dependency(request: Request) -> Optional[str]:
-        scopes, email, roles = _resolve_auth(request)
+    def dependency(request: Request) -> Caller:
+        scopes, caller = _resolve_auth(request)
         if required_scope not in scopes:
             raise HTTPException(
                 status_code=403,
@@ -165,14 +205,6 @@ def require_scope(required_scope: str, admin_only: bool = False):
                     "message": f"Missing the required scope '{required_scope}'",
                 },
             )
-        if admin_only and get_settings().admin_role not in roles:
-            raise HTTPException(
-                status_code=403,
-                detail={
-                    "code": "FORBIDDEN",
-                    "message": f"This call requires the '{get_settings().admin_role}' role",
-                },
-            )
-        return email
+        return caller
 
     return dependency

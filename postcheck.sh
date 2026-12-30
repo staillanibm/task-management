@@ -79,7 +79,7 @@ bearer() { call "$@" -H @<(printf 'Authorization: Bearer %s\n' "$token") -H 'Con
 
 # With a token of the OIDC client of the self-service
 check_tokens() {
-	local out ca= client issuer token id read=${JWT_SCOPE_PREFIX}tasks:read write=${JWT_SCOPE_PREFIX}tasks:write
+	local out ca= client issuer token id other read=${JWT_SCOPE_PREFIX}tasks:read write=${JWT_SCOPE_PREFIX}tasks:write
 	section "Tokens of the identity provider"
 	# What the API really uses
 	if out=$(kn exec deployment/task-management -- sh -c '[ -n "$JWT_ISSUER" ] && [ -n "$JWT_AUDIENCE" ] && [ -n "$JWT_JWK_URL" ] && printf "%s\n" "JWT_ISSUER=$JWT_ISSUER" "JWT_AUDIENCE=$JWT_AUDIENCE" "JWT_JWK_URL=$JWT_JWK_URL"' 2>/dev/null); then
@@ -100,8 +100,18 @@ check_tokens() {
 	expect "A token with both scopes creates a task" 201 "$(bearer POST /tasks -d '{"description": "make postcheck", "assignee": "postcheck@example.com"}')"
 	id=$(jq -r '.id // empty' "$dir/answer" 2>/dev/null)
 	if [ -n "$id" ]; then
-		expect "It cannot delete it without the role $ADMIN_ROLE" 403 "$(bearer DELETE "/tasks/$id")"
-		expect "The administrator deletes it" 204 "$(admin DELETE "/tasks/$id")"
+		if jq -e --arg c "$(base64 -d <<<"$client" | cut -d: -f1)" '.creator != null and .agentChain[-1] == $c' "$dir/answer" >/dev/null; then ok "The creator and the agent come from the token"; else fail "The creator or the agent is wrong: $(jq -c '{creator, agent, agentChain}' "$dir/answer")"; fi
+		admin POST /tasks -d '{"description": "make postcheck"}' >/dev/null
+		other=$(jq -r '.id // empty' "$dir/answer")
+		expect "The task of someone else cannot be read" 404 "$(bearer GET "/tasks/$other")"
+		expect "It cannot be changed" 404 "$(bearer PUT "/tasks/$other" -d '{"status": "done"}')"
+		expect "It cannot be deleted" 404 "$(bearer DELETE "/tasks/$other")"
+		bearer GET '/tasks?pageSize=100' >/dev/null
+		if jq -e --arg id "$id" --arg other "$other" '[.tasks[].id] | index($id) != null and index($other) == null' "$dir/answer" >/dev/null; then ok "The list only has the tasks of the caller"; else fail "The list does not have the expected tasks"; fi
+		admin GET '/tasks?pageSize=100' >/dev/null
+		if jq -e --arg id "$id" --arg other "$other" '[.tasks[].id] | index($id) != null and index($other) != null' "$dir/answer" >/dev/null; then ok "The administrator sees the tasks of everyone"; else fail "The administrator does not see all the tasks"; fi
+		expect "The creator deletes their task" 204 "$(bearer DELETE "/tasks/$id")"
+		expect "The administrator deletes the other one" 204 "$(admin DELETE "/tasks/$other")"
 	fi
 	get_token "$read"
 	expect "A token with the scope tasks:read reads the tasks" 200 "$(bearer GET /tasks)"

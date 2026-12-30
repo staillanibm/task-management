@@ -158,7 +158,7 @@ The needs of the cluster are a Gateway if `TASKS_HOSTNAME` is set and, with `SEL
 
 With `SELFSERVICE=true`, a program calls the API with the client id and the client secret of the Secret `tasks-oidc`: it asks for a token
 with `grant_type=client_credentials` and `scope=<project>.tasks:read`. A person logs in through
-the same client, at an address of `OIDC_REDIRECT_URIS`. To delete tasks with a token, a person needs the role `ADMIN_ROLE`: the client has
+the same client, at an address of `OIDC_REDIRECT_URIS`. To reach the tasks of everyone, a person needs the role `ADMIN_ROLE`: the client has
 it, and an administrator gives it in Keycloak (Users > Role mapping > Client roles).
 
 `make destroy CONFIRM=yes` deletes the API. The data, the namespace and the project stay.
@@ -210,11 +210,32 @@ Kubernetes Secret in production):
 Requests carry `Authorization: Basic <base64(username:password)>`. Valid
 credentials grant the admin role, i.e. both scopes (full access).
 
+### Who reaches which tasks
+
+| Caller | Sees, changes and deletes |
+|---|---|
+| Administrator: the role `ADMIN_ROLE` in the token, or Basic auth | All the tasks |
+| Anyone else | Only the tasks they created. The others answer 404, as if they did not exist |
+
+The scopes still apply: `tasks:read` to read, `tasks:write` to change and delete. The assignee of a task gets no access to it.
+
+With a token, who creates a task comes from the token only, never from the request:
+
+- the owner is the claim `sub`. `creator` shows the `email`, otherwise the `preferred_username`;
+- `agentChain` lists the applications between the person and the API, the closest to the person first: the actors of the claim `act`
+  (RFC 8693), then the client the token was issued to (`azp`). `agent` is the first of them.
+
+The chain is as complete as the token. Many identity providers leave `act` out when they exchange a token: only the last application is known.
+
+The tasks of a version before 1.3.0 have no owner: only the administrators reach them.
+
 ## Database Schema
 
 The `tasks` table includes:
 - `id` (UUID) - Primary key
 - `creator` (String) - Task creator
+- `creator_id` (String) - Claim `sub` of the creator: the owner of the task
+- `agents` (JSON) - Applications the creator went through
 - `assignee` (String) - Task assignee
 - `status` (Enum) - Task status
 - `target_date` (DateTime) - Target completion date
@@ -223,4 +244,4 @@ The `tasks` table includes:
 - `created_at` (DateTime) - Creation timestamp
 - `updated_at` (DateTime) - Last update timestamp
 
-Indexes are created on `assignee`, `status`, and `created_at` for optimal query performance.
+Indexes are created on `creator_id`, `assignee`, `status`, and `created_at` for optimal query performance.

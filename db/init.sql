@@ -15,6 +15,8 @@ END $$;
 CREATE TABLE IF NOT EXISTS tasks (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     creator VARCHAR(255),
+    creator_id VARCHAR,
+    agents JSONB,
     assignee VARCHAR(255),
     status task_status DEFAULT 'todo',
     target_date TIMESTAMP,

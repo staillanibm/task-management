@@ -16,7 +16,7 @@ from app.schemas import (
     ErrorResponse,
 )
 from app.config import get_settings
-from app.auth import require_scope, SCOPE_READ, SCOPE_WRITE
+from app.auth import Caller, require_scope, SCOPE_READ, SCOPE_WRITE
 
 settings = get_settings()
 
@@ -24,6 +24,9 @@ settings = get_settings()
 with engine.begin() as connection:
     connection.execute(text("SELECT pg_advisory_xact_lock(7316)"))
     Base.metadata.create_all(bind=connection)
+    # For a table of an earlier version. Its tasks have no owner: only the administrators reach them
+    connection.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS creator_id VARCHAR, ADD COLUMN IF NOT EXISTS agents JSONB"))
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_tasks_creator_id ON tasks (creator_id)"))
 
 app = FastAPI(
     title=settings.app_name,
@@ -120,11 +123,30 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
     )
 
 
+def _reachable_tasks(db: Session, caller: Caller):
+    """All the tasks for an administrator, otherwise the ones the caller created"""
+    query = db.query(Task)
+    return query if caller.is_admin else query.filter(Task.creator_id == caller.subject)
+
+
+def _get_task(db: Session, caller: Caller, task_id: UUID) -> Task:
+    """The task of someone else gives the same answer as no task: it does not reveal that it exists"""
+    task = _reachable_tasks(db, caller).filter(Task.id == task_id).first()
+    if not task:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "NOT_FOUND", "message": f"Task with ID {task_id} not found"},
+        )
+    return task
+
+
 def _serialize_task(task: Task) -> dict:
     """Convert an ORM Task into the response payload shape."""
     return {
         "id": task.id,
         "creator": task.creator,
+        "agent": task.agents[0] if task.agents else None,
+        "agentChain": task.agents or [],
         "assignee": task.assignee,
         "status": task.status,
         "targetDate": task.target_date,
@@ -158,7 +180,8 @@ def read_readiness(db: Session = Depends(get_db)):
     operation_id="listTasks",
     summary="List all tasks",
     description=(
-        "Retrieves a list of tasks with optional filtering and pagination. "
+        "Retrieves the tasks that the caller created, the newest first, or all "
+        "the tasks for an administrator, with optional filtering and pagination. "
         "Filter by `assignee` email and/or `status`, and control pagination "
         "with `pageSize` and `offset`. Returns an object with the matching "
         "tasks under the `tasks` property."
@@ -171,7 +194,6 @@ def read_readiness(db: Session = Depends(get_db)):
         422: ERROR_422,
         500: ERROR_500,
     },
-    dependencies=[Depends(require_scope(SCOPE_READ))],
 )
 def retrieve_list_tasks(
     assignee: Optional[str] = Query(
@@ -187,9 +209,10 @@ def retrieve_list_tasks(
         0, ge=0, description="Number of tasks to skip before returning results."
     ),
     db: Session = Depends(get_db),
+    caller: Caller = Depends(require_scope(SCOPE_READ)),
 ):
     """Retrieve a list of tasks with optional filtering and pagination"""
-    query = db.query(Task)
+    query = _reachable_tasks(db, caller)
 
     if assignee:
         query = query.filter(Task.assignee == assignee)
@@ -197,7 +220,7 @@ def retrieve_list_tasks(
     if status:
         query = query.filter(Task.status == status)
 
-    tasks = query.offset(offset).limit(pageSize).all()
+    tasks = query.order_by(Task.created_at.desc(), Task.id).offset(offset).limit(pageSize).all()
 
     return {"tasks": [_serialize_task(task) for task in tasks]}
 
@@ -210,7 +233,8 @@ def retrieve_list_tasks(
     summary="Create a new task",
     description=(
         "Creates a new task. `description` is required; all other fields are "
-        "optional. The task `id`, `createdAt`, and `updatedAt` are generated "
+        "optional. With a token, `creator` is ignored: it comes from the token, "
+        "like the agents. The task `id`, `createdAt`, and `updatedAt` are generated "
         "by the server. Returns the created task."
     ),
     tags=["Tasks"],
@@ -225,11 +249,13 @@ def retrieve_list_tasks(
 def create_new_task(
     task: TaskCreate,
     db: Session = Depends(get_db),
-    caller_email: Optional[str] = Depends(require_scope(SCOPE_WRITE)),
+    caller: Caller = Depends(require_scope(SCOPE_WRITE)),
 ):
-    """Create a new task. The creator is the email of the authenticated user (token claim) when there is one."""
+    """Create a new task. With a token, the creator and the agents come from it. Only Basic auth can name a creator."""
     db_task = Task(
-        creator=caller_email or task.creator,
+        creator=caller.name or task.creator,
+        creator_id=caller.subject,
+        agents=list(caller.agents) or None,
         assignee=task.assignee,
         status=task.status,
         target_date=task.targetDate,
@@ -262,17 +288,14 @@ def create_new_task(
         422: ERROR_422,
         500: ERROR_500,
     },
-    dependencies=[Depends(require_scope(SCOPE_READ))],
 )
-def retrieve_task_id(taskId: UUID, db: Session = Depends(get_db)):
+def retrieve_task_id(
+    taskId: UUID,
+    db: Session = Depends(get_db),
+    caller: Caller = Depends(require_scope(SCOPE_READ)),
+):
     """Retrieve a task by ID"""
-    task = db.query(Task).filter(Task.id == taskId).first()
-
-    if not task:
-        raise HTTPException(
-            status_code=404,
-            detail={"code": "NOT_FOUND", "message": f"Task with ID {taskId} not found"},
-        )
+    task = _get_task(db, caller, taskId)
 
     return _serialize_task(task)
 
@@ -296,23 +319,17 @@ def retrieve_task_id(taskId: UUID, db: Session = Depends(get_db)):
         422: ERROR_422,
         500: ERROR_500,
     },
-    dependencies=[Depends(require_scope(SCOPE_WRITE))],
 )
 def update_task_id(
-    taskId: UUID, task_update: TaskUpdate, db: Session = Depends(get_db)
+    taskId: UUID,
+    task_update: TaskUpdate,
+    db: Session = Depends(get_db),
+    caller: Caller = Depends(require_scope(SCOPE_WRITE)),
 ):
     """Update a task by ID"""
-    task = db.query(Task).filter(Task.id == taskId).first()
-
-    if not task:
-        raise HTTPException(
-            status_code=404,
-            detail={"code": "NOT_FOUND", "message": f"Task with ID {taskId} not found"},
-        )
+    task = _get_task(db, caller, taskId)
 
     # Update fields if provided
-    if task_update.creator is not None:
-        task.creator = task_update.creator
     if task_update.assignee is not None:
         task.assignee = task_update.assignee
     if task_update.status is not None:
@@ -339,7 +356,8 @@ def update_task_id(
     summary="Delete a task",
     description=(
         "Permanently deletes a task by its unique identifier (UUID). This "
-        "operation cannot be undone and returns no content on success."
+        "operation cannot be undone and returns no content on success. Only an "
+        "administrator can delete the tasks of the others."
     ),
     tags=["Tasks"],
     responses={
@@ -350,17 +368,14 @@ def update_task_id(
         422: ERROR_422,
         500: ERROR_500,
     },
-    dependencies=[Depends(require_scope(SCOPE_WRITE, admin_only=True))],
 )
-def delete_task_id(taskId: UUID, db: Session = Depends(get_db)):
+def delete_task_id(
+    taskId: UUID,
+    db: Session = Depends(get_db),
+    caller: Caller = Depends(require_scope(SCOPE_WRITE)),
+):
     """Delete a task by ID"""
-    task = db.query(Task).filter(Task.id == taskId).first()
-
-    if not task:
-        raise HTTPException(
-            status_code=404,
-            detail={"code": "NOT_FOUND", "message": f"Task with ID {taskId} not found"},
-        )
+    task = _get_task(db, caller, taskId)
 
     db.delete(task)
     db.commit()

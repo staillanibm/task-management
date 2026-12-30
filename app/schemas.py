@@ -63,7 +63,6 @@ class TaskUpdate(BaseModel):
     """Fields accepted when updating a task. All fields are optional; only the
     fields provided are modified. `id`, `creator`, and timestamps are immutable."""
 
-    creator: Optional[str] = Field(None, max_length=255, description=_CREATOR_DESCRIPTION)
     assignee: Optional[str] = Field(None, max_length=255, description=_ASSIGNEE_DESCRIPTION)
     status: Optional[TaskStatus] = Field(None, description=_STATUS_DESCRIPTION)
     targetDate: Optional[datetime] = Field(None, description=_TARGET_DATE_DESCRIPTION)
@@ -83,6 +82,13 @@ class TaskResponse(BaseModel):
 
     id: UUID = Field(..., description="Unique identifier (UUID v4) for the task. Immutable.")
     creator: Optional[str] = Field(None, description=_CREATOR_DESCRIPTION)
+    agent: Optional[str] = Field(
+        None, description="Application that the creator used, from the token. Null with Basic auth."
+    )
+    agentChain: List[str] = Field(
+        default_factory=list,
+        description="All the applications between the creator and this API, the closest to the person first, as far as the token tells.",
+    )
     assignee: Optional[str] = Field(None, description=_ASSIGNEE_DESCRIPTION)
     status: TaskStatus = Field(..., description=_STATUS_DESCRIPTION)
     targetDate: Optional[datetime] = Field(None, description=_TARGET_DATE_DESCRIPTION)
