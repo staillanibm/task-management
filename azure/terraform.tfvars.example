@@ -1,0 +1,12 @@
+subscription_id = "00000000-0000-0000-0000-000000000000" # az account show --query id -o tsv
+
+# Region of all the resources
+location = "westeurope"
+
+# API
+min_replicas = 1 # 0: no cost without traffic, but a slow first request
+max_replicas = 1
+
+# PostgreSQL
+postgres_sku        = "B_Standard_B1ms" # 1 vCore, 2 GiB
+postgres_storage_gb = 32                # can grow, never shrink

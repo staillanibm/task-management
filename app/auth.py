@@ -5,9 +5,10 @@ Entra ID, etc.). Signature, issuer and audience are validated against that
 IdP's configuration (JWT_ISSUER / JWT_AUDIENCE / JWT_JWK_URL, set externally
 per environment) - this module does not mint or manage tokens itself.
 
-Two scopes are recognized, read from the standard OAuth2 `scope` claim (a
-space-delimited string) or the `scp` claim used by some IdPs (string or
-list):
+The claims to read depend on the IdP: JWT_SCOPE_CLAIMS, JWT_ROLE_CLAIMS,
+JWT_SUBJECT_CLAIM and JWT_NAME_CLAIMS name them. No code is specific to an IdP.
+
+Two scopes are recognized (in a space-delimited string or a list):
 
 - `tasks:read`  grants read-only calls (GET).
 - `tasks:write` grants write calls (POST/PUT/DELETE).
@@ -66,24 +67,41 @@ def _get_jwk_client() -> PyJWKClient:
     return PyJWKClient(settings.jwt_jwk_url, ssl_context=context)
 
 
+def _read_claim(payload: dict, claim: str):
+    """The value of a claim, or None. Its name is first taken as it is, since some IdPs use URLs, then as a path."""
+    if claim in payload:
+        return payload[claim]
+    value = payload
+    for key in claim.split("."):
+        # Replaced after the split: an audience can contain dots
+        key = key.replace("{audience}", get_settings().jwt_audience or "")
+        value = value.get(key) if isinstance(value, dict) else None
+    return value
+
+
+def _read_claims(payload: dict, claims: str) -> list:
+    """The values of comma-separated claims, without those that the token does not have"""
+    values = (_read_claim(payload, claim.strip()) for claim in claims.split(",") if claim.strip())
+    return [value for value in values if value is not None]
+
+
 def _extract_scopes_from_token(payload: dict) -> set[str]:
-    raw = payload.get("scope", payload.get("scp"))
+    settings = get_settings()
+    raw = next(iter(_read_claims(payload, settings.jwt_scope_claims)), None)
     if isinstance(raw, str):
         raw = raw.split()
     if not isinstance(raw, (list, tuple)):
         return set()
-    prefix = get_settings().jwt_scope_prefix
+    prefix = settings.jwt_scope_prefix
     return {str(item)[len(prefix):] for item in raw if str(item).startswith(prefix)}
 
 
 def _extract_roles_from_token(payload: dict) -> set[str]:
-    """The roles of the realm, and those of the client of this API"""
-    clients = payload.get("resource_access")
-    accesses = [payload.get("realm_access"), clients.get(get_settings().jwt_audience) if isinstance(clients, dict) else None]
     found: set[str] = set()
-    for access in accesses:
-        roles = access.get("roles") if isinstance(access, dict) else None
-        if isinstance(roles, (list, tuple)):
+    for roles in _read_claims(payload, get_settings().jwt_role_claims):
+        if isinstance(roles, str):
+            found.add(roles)
+        elif isinstance(roles, (list, tuple)):
             found.update(str(role) for role in roles)
     return found
 
@@ -141,9 +159,9 @@ class Caller:
     """Who calls the API. Everything comes from the credentials, nothing from the request."""
 
     is_admin: bool
-    # The stable identifier of the person (`sub`). None with Basic auth
+    # The stable identifier of the person (JWT_SUBJECT_CLAIM). None with Basic auth
     subject: Optional[str] = None
-    # What people read: the email, otherwise the user name
+    # What people read: the first of JWT_NAME_CLAIMS
     name: Optional[str] = None
     # The applications between the person and this API, the closest to the person first. Empty with Basic auth
     agents: tuple[str, ...] = ()
@@ -174,13 +192,15 @@ def _resolve_auth(request: Request) -> tuple[set[str], Caller]:
 
     if scheme == "bearer" and credentials:
         payload = _decode_token(credentials)
-        subject = payload.get("sub")
-        if not subject:
-            raise _unauthorized("Invalid token: it does not say who the caller is (sub)")
+        settings = get_settings()
+        subject = _read_claim(payload, settings.jwt_subject_claim)
+        if not (subject and isinstance(subject, str)):
+            raise _unauthorized(f"Invalid token: it does not say who the caller is ({settings.jwt_subject_claim})")
+        names = (name for name in _read_claims(payload, settings.jwt_name_claims) if name and isinstance(name, str))
         return _extract_scopes_from_token(payload), Caller(
-            is_admin=get_settings().admin_role in _extract_roles_from_token(payload),
+            is_admin=settings.admin_role in _extract_roles_from_token(payload),
             subject=subject,
-            name=payload.get("email") or payload.get("preferred_username") or subject,
+            name=next(names, subject),
             agents=_extract_agents_from_token(payload),
         )
 

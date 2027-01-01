@@ -24,7 +24,7 @@ else
 		| {apiVersion: "v1", kind: "Secret", metadata: {name: .key, namespace: env.TASKS_NAMESPACE, labels: {"app.kubernetes.io/part-of": "task-management"}}, stringData: .value}' | $APPLY -f -
 fi
 
-CONFIG_HASH=$({ kn get secret tasks-app -o jsonpath='{.data}'; kn get secret tasks-oidc --ignore-not-found -o jsonpath='{.data}'; echo "${JWT_SCOPE_PREFIX:-} ${JWT_ISSUER:-} ${JWT_AUDIENCE:-} ${JWT_JWK_URL:-} $ADMIN_ROLE"; } | sha256sum | cut -c1-16)
+CONFIG_HASH=$({ kn get secret tasks-app -o jsonpath='{.data}'; kn get secret tasks-oidc --ignore-not-found -o jsonpath='{.data}'; echo "${JWT_SCOPE_PREFIX:-} ${JWT_ISSUER:-} ${JWT_AUDIENCE:-} ${JWT_JWK_URL:-} ${JWT_SCOPE_CLAIMS:-} ${JWT_ROLE_CLAIMS:-} ${JWT_SUBJECT_CLAIM:-} ${JWT_NAME_CLAIMS:-} $ADMIN_ROLE"; } | sha256sum | cut -c1-16)
 export CONFIG_HASH
 bash -o pipefail -c "$RENDER" | $APPLY -f -
 if [ -n "${TASKS_HOSTNAME:-}" ]; then

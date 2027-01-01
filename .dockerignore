@@ -26,3 +26,4 @@ tests/
 project.env
 *.sh
 Makefile
+azure/

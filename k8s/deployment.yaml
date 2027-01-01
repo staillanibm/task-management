@@ -9,6 +9,11 @@ data:
   JWT_AUDIENCE: "${JWT_AUDIENCE:-}"
   JWT_JWK_URL: "${JWT_JWK_URL:-}"
   JWT_SCOPE_PREFIX: "${JWT_SCOPE_PREFIX:-}"
+  # Where the identity provider puts the information in its tokens. Empty: as Keycloak does
+  JWT_SCOPE_CLAIMS: "${JWT_SCOPE_CLAIMS:-}"
+  JWT_ROLE_CLAIMS: "${JWT_ROLE_CLAIMS:-}"
+  JWT_SUBJECT_CLAIM: "${JWT_SUBJECT_CLAIM:-}"
+  JWT_NAME_CLAIMS: "${JWT_NAME_CLAIMS:-}"
   JWT_CA_FILE: /etc/task-management/oidc/ca.crt
   ADMIN_ROLE: "${ADMIN_ROLE}"
 ---

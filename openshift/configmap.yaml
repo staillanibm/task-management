@@ -12,3 +12,10 @@ data:
   JWT_ISSUER: "https://idp.example.com/"
   JWT_AUDIENCE: "task-management-api"
   JWT_JWK_URL: "https://idp.example.com/.well-known/jwks.json"
+  # Claims to read in the tokens. Empty: those of Keycloak. For Microsoft Entra ID: "scp,roles", "roles", "oid", and "" for the names.
+  JWT_SCOPE_CLAIMS: ""
+  JWT_ROLE_CLAIMS: ""
+  JWT_SUBJECT_CLAIM: ""
+  JWT_NAME_CLAIMS: ""
+  # Role that reaches the tasks of everyone
+  ADMIN_ROLE: "tasks-admin"

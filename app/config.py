@@ -1,3 +1,4 @@
+from pydantic import field_validator
 from pydantic_settings import BaseSettings
 from functools import lru_cache
 from typing import Optional
@@ -35,8 +36,18 @@ class Settings(BaseSettings):
     jwt_algorithms: str = "RS256"
     jwt_leeway_seconds: int = 0
 
-    # Role required, in a token, for admin-only calls (DELETE): a role of the realm (claim `realm_access.roles`) or of
-    # the client of this API (claim `resource_access.<JWT_AUDIENCE>.roles`).
+    # Where the IdP puts each information in its tokens. The default values are for Keycloak. Comma-separated claims,
+    # with dots to go inside an object; `{audience}` is JWT_AUDIENCE. An empty value means the default one.
+    # Scopes: the first claim that the token has
+    jwt_scope_claims: str = "scope,scp"
+    # Roles: those of all the claims
+    jwt_role_claims: str = "realm_access.roles,resource_access.{audience}.roles"
+    # The owner of the tasks: one claim, stable and never reassigned. Changing it makes people lose their tasks
+    jwt_subject_claim: str = "sub"
+    # What people read: the first claim that the token has, otherwise the subject
+    jwt_name_claims: str = "email,preferred_username"
+
+    # Role that a token needs, in one of the claims JWT_ROLE_CLAIMS, to reach the tasks of everyone.
     # Basic auth is always admin.
     admin_role: str = "tasks-admin"
 
@@ -45,6 +56,11 @@ class Settings(BaseSettings):
     # both scopes (full access).
     basic_auth_username: Optional[str] = None
     basic_auth_password: Optional[str] = None
+
+    @field_validator("jwt_scope_claims", "jwt_role_claims", "jwt_subject_claim", "jwt_name_claims")
+    @classmethod
+    def _default_if_empty(cls, value: str, info) -> str:
+        return value.strip() or cls.model_fields[info.field_name].default
 
     class Config:
         env_file = ".env"

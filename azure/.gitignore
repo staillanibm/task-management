@@ -1,0 +1,8 @@
+.terraform/
+# The state holds the passwords in clear text
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+# The MFA secrets of the test users
+test_users_totp.json

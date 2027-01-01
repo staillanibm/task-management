@@ -121,6 +121,16 @@ cp .env.example .env
 uvicorn app.main:app --reload
 ```
 
+### Tests
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+pytest
+```
+
+They check the access control with tokens of Keycloak and of Entra ID signed on the spot: no IdP and no database.
+The scripts of `tests/` call a running API.
+
 ### Stopping the Application
 
 ```bash
@@ -198,8 +208,35 @@ JWKS endpoint are configured per environment, not managed by this API):
 - `JWT_ALGORITHMS` - comma-separated allowed signing algorithms (default: `RS256`)
 - `JWT_LEEWAY_SECONDS` - clock skew leeway in seconds (default: `0`)
 
-Requests carry `Authorization: Bearer <token>`, with a `scope` (or `scp`) claim
-listing the granted scope(s).
+Requests carry `Authorization: Bearer <token>`.
+
+The claims to read are configurable, so that any OpenID Connect IdP works without a change in the code. A dot goes inside an object,
+`{audience}` is `JWT_AUDIENCE`, and an empty value means the default one:
+
+| Variable | Default (Keycloak) | Microsoft Entra ID | Use |
+|---|---|---|---|
+| `JWT_SCOPE_CLAIMS` | `scope,scp` | `scp,roles` | Granted scopes: the first claim present |
+| `JWT_ROLE_CLAIMS` | `realm_access.roles,resource_access.{audience}.roles` | `roles` | Roles, of all the claims |
+| `JWT_SUBJECT_CLAIM` | `sub` | `oid` | Owner of the tasks |
+| `JWT_NAME_CLAIMS` | `email,preferred_username` | the same | Name to show: the first claim present |
+
+Choose `JWT_SUBJECT_CLAIM` before the first task: with another claim, people no longer reach the tasks they created.
+
+For Entra ID, with v2.0 access tokens (`requestedAccessTokenVersion` = 2 in the manifest of the application):
+
+```bash
+JWT_ISSUER=https://login.microsoftonline.com/<tenant id>/v2.0
+JWT_AUDIENCE=<client id of the API>
+JWT_JWK_URL=https://login.microsoftonline.com/<tenant id>/discovery/v2.0/keys
+JWT_SCOPE_CLAIMS=scp,roles
+JWT_ROLE_CLAIMS=roles
+JWT_SUBJECT_CLAIM=oid
+```
+
+A token without a user (client credentials) has no `scp`: its permissions are application roles named `tasks:read` and `tasks:write`, in `roles`.
+
+`oid` is the same for all the applications of the tenant, while `sub` changes from one to another. `email` and `preferred_username` are
+optional claims, to add to the application.
 
 **HTTP Basic auth**, with credentials provided via external configuration (a
 Kubernetes Secret in production):
@@ -221,7 +258,7 @@ The scopes still apply: `tasks:read` to read, `tasks:write` to change and delete
 
 With a token, who creates a task comes from the token only, never from the request:
 
-- the owner is the claim `sub`. `creator` shows the `email`, otherwise the `preferred_username`;
+- the owner is the claim `JWT_SUBJECT_CLAIM`. `creator` shows the first of `JWT_NAME_CLAIMS`;
 - `agentChain` lists the applications between the person and the API, the closest to the person first: the actors of the claim `act`
   (RFC 8693), then the client the token was issued to (`azp`). `agent` is the first of them.
 
@@ -234,7 +271,7 @@ The tasks of a version before 1.3.0 have no owner: only the administrators reach
 The `tasks` table includes:
 - `id` (UUID) - Primary key
 - `creator` (String) - Task creator
-- `creator_id` (String) - Claim `sub` of the creator: the owner of the task
+- `creator_id` (String) - Claim `JWT_SUBJECT_CLAIM` of the creator: the owner of the task
 - `agents` (JSON) - Applications the creator went through
 - `assignee` (String) - Task assignee
 - `status` (Enum) - Task status
